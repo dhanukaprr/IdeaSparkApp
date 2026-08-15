@@ -12,6 +12,8 @@ import {
   Check,
   Eye,
   EyeOff,
+  Lock,
+  Unlock,
 } from "lucide-react";
 import { SessionData } from "../types";
 
@@ -21,6 +23,8 @@ interface HeaderProps {
   onTabChange: (tab: "projector" | "student" | "controls" | "results") => void;
   onOpenQrModal: () => void;
   onToggleReveal?: () => void;
+  isInstructorUnlocked?: boolean;
+  onLockInstructor?: () => void;
 }
 
 export function Header({
@@ -29,6 +33,8 @@ export function Header({
   onTabChange,
   onOpenQrModal,
   onToggleReveal,
+  isInstructorUnlocked,
+  onLockInstructor,
 }: HeaderProps) {
   const [copied, setCopied] = useState(false);
 
@@ -180,14 +186,38 @@ export function Header({
               onClick={() => onTabChange("controls")}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
                 currentTab === "controls"
-                  ? "bg-white text-blue-600 shadow-sm border border-slate-200/80"
+                  ? "bg-white text-indigo-600 shadow-sm border border-slate-200/80"
                   : "text-slate-600 hover:text-slate-900"
               }`}
+              title={isInstructorUnlocked ? "Instructor Controls (Unlocked)" : "Instructor Controls (Requires PIN: 666754)"}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Controls</span>
+              {isInstructorUnlocked ? (
+                <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-600" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-amber-600" />
+              )}
+              <span className="hidden md:inline">
+                {isInstructorUnlocked ? "Controls" : "Instructor"}
+              </span>
+              {!isInstructorUnlocked && (
+                <span className="text-[9px] font-black uppercase bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded border border-amber-200 hidden xl:inline">
+                  PIN
+                </span>
+              )}
             </button>
           </nav>
+
+          {/* Quick Lock Button if Instructor is Logged in */}
+          {isInstructorUnlocked && onLockInstructor && (
+            <button
+              onClick={onLockInstructor}
+              title="Lock Instructor Controls (Log Out)"
+              className="p-2 rounded-xl bg-slate-100 hover:bg-rose-100 text-slate-600 hover:text-rose-700 border border-slate-200 transition-colors flex items-center gap-1 text-xs font-bold"
+            >
+              <Unlock className="w-3.5 h-3.5 text-emerald-600" />
+              <span className="hidden lg:inline text-[11px]">Lock</span>
+            </button>
+          )}
 
         </div>
 

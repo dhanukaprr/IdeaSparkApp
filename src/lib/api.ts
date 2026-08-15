@@ -16,9 +16,63 @@ import {
   increment,
 } from "firebase/firestore";
 import { db } from "./firebase";
-import { SessionData, IdeaItem, IdeaCategory, AiEvaluation } from "../types";
+import { SessionData, IdeaItem, IdeaCategory, AiEvaluation, BusinessItem } from "../types";
 
+export const INSTRUCTOR_PIN = "666754";
 const DEFAULT_CODE = "BEE42";
+
+// Default businesses library
+export const DEFAULT_BUSINESS_CATALOG: BusinessItem[] = [
+  {
+    id: "biz_bumblebee_hotel",
+    name: "Bumblebee Hotel",
+    description: "A boutique 40-room seaside eco-hotel known for botanical gardens and artisan breakfast, aiming to improve guest delight, direct bookings, and modern sustainability.",
+    challenge: "How can we modernize the guest stay, boost F&B revenue, and build memorable word-of-mouth experiences?",
+    industry: "Hospitality & Tourism",
+    createdAt: Date.now() - 10000000,
+    isDefault: true,
+  },
+  {
+    id: "biz_ecobrew_coffee",
+    name: "EcoBrew Coffee Roasters",
+    description: "A zero-waste specialty coffee chain with 8 urban locations struggling with long morning rush queues and low customer loyalty app adoption.",
+    challenge: "How could we speed up order fulfillment during morning rush and convert occasional buyers into daily subscribers?",
+    industry: "Food & Beverage",
+    createdAt: Date.now() - 9000000,
+  },
+  {
+    id: "biz_urbanride_mobility",
+    name: "UrbanRide Micro-Mobility",
+    description: "An e-scooter and e-bike fleet sharing company facing sidewalk clutter complaints, high battery swap logistics costs, and steep winter rider dropoff.",
+    challenge: "How could we redesign our business model and user incentives to improve fleet economics and year-round rider retention?",
+    industry: "Transportation & Urban Tech",
+    createdAt: Date.now() - 8000000,
+  },
+  {
+    id: "biz_smartfit_gyms",
+    name: "SmartFit 24/7 Gyms",
+    description: "A fitness club network experiencing high new-member churn after 60 days and severely underutilized gym floors during off-peak weekday hours.",
+    challenge: "How can we keep members motivated past the 60-day dropout cliff and monetize empty gym capacity between 11 AM - 4 PM?",
+    industry: "Health & Fitness",
+    createdAt: Date.now() - 7000000,
+  },
+  {
+    id: "biz_campusbites_delivery",
+    name: "CampusBites Robot Delivery",
+    description: "An autonomous sidewalk rover delivery service on college campuses experiencing dining hall peak delays and dorm gate access bottlenecks.",
+    challenge: "How can we streamline last-50-feet delivery to dorm rooms and partner with local student entrepreneurs for late-night snacks?",
+    industry: "Logistics & Robotics",
+    createdAt: Date.now() - 6000000,
+  },
+  {
+    id: "biz_aeropack_travel",
+    name: "AeroPack Modular Luggage",
+    description: "A direct-to-consumer travel gear brand with high quality carry-on bags but low repeat purchases and intense competition from Amazon generic brands.",
+    challenge: "How can we transition from a one-time suitcase seller into an ongoing smart travel membership and gear ecosystem?",
+    industry: "Consumer Goods & E-Commerce",
+    createdAt: Date.now() - 5000000,
+  },
+];
 
 // Initial default seed ideas
 const DEFAULT_INITIAL_SESSION_DATA: SessionData = {
@@ -591,3 +645,120 @@ export function subscribeToSession(
     unsubIdeas();
   };
 }
+
+/**
+ * Fetch list of all saved businesses from Firestore
+ */
+export async function fetchBusinesses(): Promise<BusinessItem[]> {
+  try {
+    const bizColRef = collection(db, "businesses");
+    const snap = await getDocs(query(bizColRef, orderBy("createdAt", "desc")));
+    
+    if (snap.empty) {
+      // Seed default businesses into Firestore
+      for (const item of DEFAULT_BUSINESS_CATALOG) {
+        const itemDoc = doc(db, "businesses", item.id);
+        await setDoc(itemDoc, item);
+      }
+      return DEFAULT_BUSINESS_CATALOG;
+    }
+
+    return snap.docs.map((d) => d.data() as BusinessItem);
+  } catch (err) {
+    console.error("Failed to fetch businesses from Firestore:", err);
+    return DEFAULT_BUSINESS_CATALOG;
+  }
+}
+
+/**
+ * Add or update a business in Firestore
+ */
+export async function saveBusiness(
+  businessData: {
+    id?: string;
+    name: string;
+    description: string;
+    challenge: string;
+    industry?: string;
+  }
+): Promise<BusinessItem> {
+  const bizId = businessData.id || `biz_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+  const item: BusinessItem = {
+    id: bizId,
+    name: businessData.name.trim(),
+    description: businessData.description.trim(),
+    challenge: businessData.challenge.trim() || "How could we improve this product/service?",
+    industry: businessData.industry?.trim() || "General Business",
+    createdAt: Date.now(),
+  };
+
+  const docRef = doc(db, "businesses", bizId);
+  await setDoc(docRef, item, { merge: true });
+  return item;
+}
+
+/**
+ * Delete a business from Firestore
+ */
+export async function deleteBusiness(businessId: string): Promise<boolean> {
+  try {
+    const docRef = doc(db, "businesses", businessId);
+    await deleteDoc(docRef);
+    return true;
+  } catch (err) {
+    console.error("Failed to delete business:", err);
+    throw err;
+  }
+}
+
+/**
+ * Update the active session's business details directly in Firestore
+ */
+export async function updateActiveBusiness(
+  idOrCode: string,
+  params: {
+    businessName: string;
+    businessDescription?: string;
+    targetChallenge?: string;
+  }
+): Promise<SessionData> {
+  const code = (idOrCode || DEFAULT_CODE).toUpperCase();
+  const sessionDocRef = doc(db, "sessions", code);
+
+  await updateDoc(sessionDocRef, {
+    businessName: params.businessName.trim(),
+    ...(params.businessDescription !== undefined ? { businessDescription: params.businessDescription.trim() } : {}),
+    ...(params.targetChallenge !== undefined ? { targetChallenge: params.targetChallenge.trim() } : {}),
+    title: `${params.businessName.trim()} Innovation Workshop`,
+  });
+
+  return await fetchSession(code);
+}
+
+/**
+ * Switch the active session to a chosen business (optionally clearing previous ideas for a fresh challenge)
+ */
+export async function switchSessionBusiness(
+  idOrCode: string,
+  business: BusinessItem,
+  clearExistingIdeas: boolean = false
+): Promise<SessionData> {
+  const code = (idOrCode || DEFAULT_CODE).toUpperCase();
+  const sessionDocRef = doc(db, "sessions", code);
+
+  if (clearExistingIdeas) {
+    await clearAllIdeas(code);
+  }
+
+  await updateDoc(sessionDocRef, {
+    businessName: business.name,
+    businessDescription: business.description,
+    targetChallenge: business.challenge,
+    title: `${business.name} Innovation Workshop`,
+    status: "ideation",
+    aiEvaluation: null,
+  });
+
+  return await fetchSession(code);
+}
+

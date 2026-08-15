@@ -5,6 +5,7 @@ import { StudentView } from "./components/StudentView";
 import { ResultsView } from "./components/ResultsView";
 import { LecturerControls } from "./components/LecturerControls";
 import { QrCodeModal } from "./components/QrCodeModal";
+import { InstructorPinModal } from "./components/InstructorPinModal";
 import {
   fetchSession,
   createSession,
@@ -25,8 +26,14 @@ export default function App() {
   const [session, setSession] = useState<SessionData | null>(null);
   const [currentTab, setCurrentTab] = useState<"projector" | "student" | "controls" | "results">("projector");
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
+  const [isPinModalOpen, setIsPinModalOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isAnalyzingAi, setIsAnalyzingAi] = useState(false);
+
+  // Instructor authentication state (PIN 666754)
+  const [isInstructorUnlocked, setIsInstructorUnlocked] = useState<boolean>(() => {
+    return sessionStorage.getItem("ideaspark_instructor_unlocked") === "true";
+  });
 
   // Participant state
   const [participantId, setParticipantId] = useState<string>(() => {
@@ -53,7 +60,7 @@ export default function App() {
     localStorage.setItem("ideaspark_anon", String(isAnonymous));
   }, [participantId, participantName, isAnonymous]);
 
-  // Initial fetch and SSE subscription
+  // Initial fetch and Firestore subscription
   const loadSession = useCallback(async (code: string) => {
     try {
       setIsLoading(true);
@@ -78,7 +85,7 @@ export default function App() {
     const code = getSessionCodeFromUrl();
     loadSession(code);
 
-    // Subscribe to SSE real-time stream
+    // Subscribe to Firestore real-time stream
     const unsubscribe = subscribeToSession(code, (updatedSession) => {
       setSession(updatedSession);
       if (participantId) {
@@ -100,6 +107,32 @@ export default function App() {
     };
   }, [loadSession, participantId]);
 
+  // Tab Navigation with Instructor PIN Guard
+  const handleTabChange = (targetTab: "projector" | "student" | "controls" | "results") => {
+    if (targetTab === "controls") {
+      if (!isInstructorUnlocked) {
+        setIsPinModalOpen(true);
+        return;
+      }
+    }
+    setCurrentTab(targetTab);
+  };
+
+  const handleUnlockSuccess = () => {
+    setIsInstructorUnlocked(true);
+    sessionStorage.setItem("ideaspark_instructor_unlocked", "true");
+    setIsPinModalOpen(false);
+    setCurrentTab("controls");
+  };
+
+  const handleLockInstructor = () => {
+    setIsInstructorUnlocked(false);
+    sessionStorage.removeItem("ideaspark_instructor_unlocked");
+    if (currentTab === "controls") {
+      setCurrentTab("projector");
+    }
+  };
+
   // Handlers
   const handleCreateSession = async (params: {
     businessName: string;
@@ -110,7 +143,6 @@ export default function App() {
   }) => {
     const newSession = await createSession(params);
     setSession(newSession);
-    // Update URL without reload
     const newUrl = `${window.location.pathname}?session=${newSession.code}`;
     window.history.replaceState(null, "", newUrl);
   };
@@ -200,7 +232,7 @@ export default function App() {
 
   if (!session) {
     return (
-      <div className="min-h-screen bg-slate-100 flex flex-col items-center justify-center p-6 text-center">
+      <div className="min-h-screen bg-slate-100 flex flex-col items-center justify-center p-6 text-center font-sans">
         <div className="bg-white p-8 rounded-3xl border border-slate-200 shadow-xl max-w-md w-full">
           <h2 className="text-xl font-black text-slate-900 mb-2">Initialize Innovation Session</h2>
           <p className="text-xs text-slate-500 mb-6 font-medium">
@@ -210,7 +242,7 @@ export default function App() {
             onClick={() => loadSession("BEE42")}
             className="w-full py-3.5 px-6 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-sm shadow-lg shadow-indigo-200 transition-all"
           >
-            Launch Case Study (Bumblebee Hotel)
+            Launch Case Study
           </button>
         </div>
       </div>
@@ -224,9 +256,11 @@ export default function App() {
       <Header
         session={session}
         currentTab={currentTab}
-        onTabChange={(tab) => setCurrentTab(tab)}
+        onTabChange={handleTabChange}
         onOpenQrModal={() => setIsQrModalOpen(true)}
         onToggleReveal={() => handleToggleReveal(!session?.isRevealed)}
+        isInstructorUnlocked={isInstructorUnlocked}
+        onLockInstructor={handleLockInstructor}
       />
 
       {/* Main View Router */}
@@ -271,7 +305,8 @@ export default function App() {
             onToggleReveal={handleToggleReveal}
             onSeedDemo={handleSeedDemo}
             onClearIdeas={handleClearIdeas}
-            onNavigateToTab={(tab) => setCurrentTab(tab)}
+            onNavigateToTab={(tab) => handleTabChange(tab)}
+            onLockInstructor={handleLockInstructor}
           />
         )}
       </div>
@@ -281,6 +316,13 @@ export default function App() {
         isOpen={isQrModalOpen}
         onClose={() => setIsQrModalOpen(false)}
         session={session}
+      />
+
+      {/* Instructor PIN Gate Modal */}
+      <InstructorPinModal
+        isOpen={isPinModalOpen}
+        onSuccess={handleUnlockSuccess}
+        onClose={() => setIsPinModalOpen(false)}
       />
 
     </div>

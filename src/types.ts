@@ -60,6 +60,16 @@ export interface SessionData {
   aiEvaluation?: AiEvaluation;
 }
 
+export interface BusinessItem {
+  id: string;
+  name: string;
+  description: string;
+  challenge: string;
+  industry?: string;
+  createdAt: number;
+  isDefault?: boolean;
+}
+
 export interface CategoryMeta {
   name: IdeaCategory;
   shortLabel: string;
