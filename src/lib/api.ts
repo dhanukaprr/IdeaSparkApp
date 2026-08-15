@@ -1,16 +1,29 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  onSnapshot,
+  query,
+  orderBy,
+  where,
+  serverTimestamp,
+  arrayUnion,
+  arrayRemove,
+  increment,
+} from "firebase/firestore";
+import { db } from "./firebase";
 import { SessionData, IdeaItem, IdeaCategory, AiEvaluation } from "../types";
 
-const API_BASE = "/api";
+const DEFAULT_CODE = "BEE42";
 
-// BroadcastChannel for cross-tab multi-user synchronization when deployed statically (e.g. Netlify)
-const broadcastChannel = typeof window !== "undefined" && "BroadcastChannel" in window
-  ? new BroadcastChannel("ideaspark_session_channel")
-  : null;
-
-// Initial default session data for instant offline / static hosting readiness
-const DEFAULT_INITIAL_SESSION: SessionData = {
+// Initial default seed ideas
+const DEFAULT_INITIAL_SESSION_DATA: SessionData = {
   id: "session_default_bee42",
-  code: "BEE42",
+  code: DEFAULT_CODE,
   title: "Bumblebee Hotel Guest Experience Overhaul",
   businessName: "Bumblebee Hotel",
   businessDescription: "A charming boutique 40-room coastal hotel aiming to increase guest delight, direct bookings, and modern digital amenities.",
@@ -119,60 +132,81 @@ const DEFAULT_INITIAL_SESSION: SessionData = {
   },
 };
 
-// Local storage helper
-function getLocalSession(code: string): SessionData {
-  try {
-    const key = `ideaspark_session_${code.toUpperCase()}`;
-    const stored = localStorage.getItem(key);
-    if (stored) {
-      return JSON.parse(stored);
-    }
-  } catch (e) {
-    console.warn("Error reading local session", e);
-  }
-  
-  // Return default session updated with requested code
-  const initial = { ...DEFAULT_INITIAL_SESSION, code: code.toUpperCase() };
-  saveLocalSession(initial);
-  return initial;
-}
-
-function saveLocalSession(session: SessionData): void {
-  try {
-    const key = `ideaspark_session_${session.code.toUpperCase()}`;
-    localStorage.setItem(key, JSON.stringify(session));
-    
-    // Broadcast to other open browser tabs
-    if (broadcastChannel) {
-      broadcastChannel.postMessage({ type: "SESSION_UPDATED", session });
-    }
-    window.dispatchEvent(new CustomEvent("ideaspark_local_update", { detail: session }));
-  } catch (e) {
-    console.warn("Error saving local session", e);
-  }
-}
-
 /**
- * Fetch session from backend server, falling back seamlessly to local storage
+ * Normalizes session document from Firestore
  */
-export async function fetchSession(idOrCode: string, isHost = false): Promise<SessionData> {
-  try {
-    const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(idOrCode)}?isHost=${isHost}`);
-    const contentType = res.headers.get("content-type");
-    if (res.ok && contentType && contentType.includes("application/json")) {
-      const data = await res.json();
-      saveLocalSession(data);
-      return data;
-    }
-  } catch (err) {
-    // Server is unreachable (e.g. running statically on Netlify)
-  }
-  
-  return getLocalSession(idOrCode);
+function normalizeSessionDoc(code: string, sessionDocData: any, ideasList: IdeaItem[]): SessionData {
+  return {
+    id: sessionDocData.id || `session_${code.toLowerCase()}`,
+    code: (sessionDocData.code || code).toUpperCase(),
+    title: sessionDocData.title || `${sessionDocData.businessName || "Innovation"} Workshop`,
+    businessName: sessionDocData.businessName || "Case Study",
+    businessDescription: sessionDocData.businessDescription || "",
+    targetChallenge: sessionDocData.targetChallenge || "How can we innovate and improve this business?",
+    hostSecret: sessionDocData.hostSecret || "",
+    createdAt: sessionDocData.createdAt || Date.now(),
+    status: sessionDocData.status || "ideation",
+    hideSubmissionsUntilReveal: sessionDocData.hideSubmissionsUntilReveal ?? false,
+    isRevealed: sessionDocData.isRevealed ?? true,
+    maxVotesPerUser: sessionDocData.maxVotesPerUser || 3,
+    participantsCount: sessionDocData.participantsCount || 1,
+    ideas: ideasList,
+    aiEvaluation: sessionDocData.aiEvaluation,
+  };
 }
 
 /**
- * Create a new session
+ * Initialize default session if not existing
+ */
+async function ensureSessionExists(code: string): Promise<SessionData> {
+  const normCode = code.toUpperCase();
+  const sessionDocRef = doc(db, "sessions", normCode);
+  const sessionSnap = await getDoc(sessionDocRef);
+
+  if (!sessionSnap.exists()) {
+    // Seed initial session in Firestore
+    const newSession = {
+      ...DEFAULT_INITIAL_SESSION_DATA,
+      code: normCode,
+      id: `session_${normCode.toLowerCase()}`,
+      createdAt: Date.now(),
+    };
+
+    const { ideas, ...sessionMeta } = newSession;
+    await setDoc(sessionDocRef, sessionMeta);
+
+    // Save subcollection ideas
+    for (const idea of ideas) {
+      const ideaDocRef = doc(db, "sessions", normCode, "ideas", idea.id);
+      await setDoc(ideaDocRef, idea);
+    }
+
+    return newSession;
+  }
+
+  // Load ideas subcollection
+  const ideasColRef = collection(db, "sessions", normCode, "ideas");
+  const ideasSnap = await getDocs(query(ideasColRef, orderBy("createdAt", "desc")));
+  const ideas: IdeaItem[] = ideasSnap.docs.map((d) => d.data() as IdeaItem);
+
+  return normalizeSessionDoc(normCode, sessionSnap.data(), ideas);
+}
+
+/**
+ * Fetch session directly from Cloud Firestore
+ */
+export async function fetchSession(idOrCode: string, _isHost = false): Promise<SessionData> {
+  const code = (idOrCode || DEFAULT_CODE).toUpperCase();
+  try {
+    return await ensureSessionExists(code);
+  } catch (err) {
+    console.error("Firestore fetch error, using fallback", err);
+    return { ...DEFAULT_INITIAL_SESSION_DATA, code };
+  }
+}
+
+/**
+ * Create a new session in Cloud Firestore
  */
 export async function createSession(params: {
   businessName: string;
@@ -181,70 +215,55 @@ export async function createSession(params: {
   hideSubmissionsUntilReveal?: boolean;
   maxVotesPerUser?: number;
 }): Promise<SessionData & { hostSecret: string }> {
-  try {
-    const res = await fetch(`${API_BASE}/sessions`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
-    });
-    const contentType = res.headers.get("content-type");
-    if (res.ok && contentType && contentType.includes("application/json")) {
-      const data = await res.json();
-      saveLocalSession(data);
-      return data;
-    }
-  } catch (err) {
-    // Fallback to local creation
-  }
-
-  // Generate random 5-char PIN
+  // Generate random 5-char code
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let randomCode = "";
   for (let i = 0; i < 5; i++) {
     randomCode += chars.charAt(Math.floor(Math.random() * chars.length));
   }
 
+  const hostSecret = `host_${Math.random().toString(36).substring(2, 9)}`;
   const newSession: SessionData & { hostSecret: string } = {
-    id: `session_${Date.now()}`,
+    id: `session_${randomCode.toLowerCase()}`,
     code: randomCode,
     title: `${params.businessName} Innovation Workshop`,
     businessName: params.businessName,
     businessDescription: params.businessDescription || "",
     targetChallenge: params.targetChallenge || "How can we improve and innovate this business?",
-    hostSecret: `host_${Math.random().toString(36).substring(2, 9)}`,
+    hostSecret,
     createdAt: Date.now(),
     status: "ideation",
-    hideSubmissionsUntilReveal: params.hideSubmissionsUntilReveal ?? true,
-    isRevealed: !(params.hideSubmissionsUntilReveal ?? true),
+    hideSubmissionsUntilReveal: params.hideSubmissionsUntilReveal ?? false,
+    isRevealed: !(params.hideSubmissionsUntilReveal ?? false),
     maxVotesPerUser: params.maxVotesPerUser || 3,
     ideas: [],
     participantsCount: 1,
   };
 
-  saveLocalSession(newSession);
+  const sessionDocRef = doc(db, "sessions", randomCode);
+  const { ideas, ...sessionMeta } = newSession;
+  await setDoc(sessionDocRef, sessionMeta);
+
   return newSession;
 }
 
 /**
- * Join session
+ * Join session (increments participant count in Firestore)
  */
 export async function joinSession(idOrCode: string, name: string, participantId?: string) {
+  const code = (idOrCode || DEFAULT_CODE).toUpperCase();
+  const pid = participantId || `student_${Math.random().toString(36).substring(2, 8)}`;
+  
   try {
-    const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(idOrCode)}/join`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, participantId }),
+    const sessionDocRef = doc(db, "sessions", code);
+    await updateDoc(sessionDocRef, {
+      participantsCount: increment(1),
     });
-    const contentType = res.headers.get("content-type");
-    if (res.ok && contentType && contentType.includes("application/json")) {
-      return res.json();
-    }
-  } catch (err) {
-    // Fallback
+  } catch (e) {
+    // Non-fatal if participant count fails
   }
 
-  const pid = participantId || `student_${Math.random().toString(36).substring(2, 8)}`;
-  const session = getLocalSession(idOrCode);
+  const session = await fetchSession(code);
   return {
     success: true,
     participantId: pid,
@@ -254,7 +273,7 @@ export async function joinSession(idOrCode: string, name: string, participantId?
 }
 
 /**
- * Submit an idea
+ * Submit an idea directly into Cloud Firestore
  */
 export async function submitIdea(
   idOrCode: string,
@@ -266,26 +285,17 @@ export async function submitIdea(
     content: string;
   }
 ): Promise<{ idea: IdeaItem; session: SessionData }> {
-  try {
-    const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(idOrCode)}/ideas`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
-    });
-    const contentType = res.headers.get("content-type");
-    if (res.ok && contentType && contentType.includes("application/json")) {
-      const data = await res.json();
-      saveLocalSession(data.session);
-      return data;
-    }
-  } catch (err) {
-    // Fallback
-  }
+  const code = (idOrCode || DEFAULT_CODE).toUpperCase();
+  const ideaId = `idea_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
-  const session = getLocalSession(idOrCode);
+  // Fetch session meta to know if revealed
+  const sessionDocRef = doc(db, "sessions", code);
+  const sessionSnap = await getDoc(sessionDocRef);
+  const isRevealed = sessionSnap.exists() ? sessionSnap.data().isRevealed ?? true : true;
+
   const newIdea: IdeaItem = {
-    id: `idea_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-    sessionId: session.id,
+    id: ideaId,
+    sessionId: `session_${code.toLowerCase()}`,
     authorId: params.authorId,
     authorName: params.isAnonymous ? "Anonymous" : params.authorName,
     isAnonymous: !!params.isAnonymous,
@@ -294,22 +304,19 @@ export async function submitIdea(
     createdAt: Date.now(),
     votes: 0,
     voterIds: [],
-    isRevealed: session.isRevealed,
+    isRevealed,
   };
 
-  const updatedIdeas = [newIdea, ...session.ideas];
-  const updatedSession: SessionData = {
-    ...session,
-    ideas: updatedIdeas,
-    participantsCount: Math.max(session.participantsCount, 1),
-  };
+  // Write idea document to Firestore subcollection
+  const ideaDocRef = doc(db, "sessions", code, "ideas", ideaId);
+  await setDoc(ideaDocRef, newIdea);
 
-  saveLocalSession(updatedSession);
+  const updatedSession = await fetchSession(code);
   return { idea: newIdea, session: updatedSession };
 }
 
 /**
- * Vote or remove vote
+ * Cast or remove vote in Cloud Firestore
  */
 export async function toggleVote(
   idOrCode: string,
@@ -319,111 +326,104 @@ export async function toggleVote(
     action?: "toggle" | "add" | "remove";
   }
 ): Promise<{ success: boolean; idea: IdeaItem; votesRemaining: number; session: SessionData }> {
-  try {
-    const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(idOrCode)}/vote`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
-    });
-    const contentType = res.headers.get("content-type");
-    if (res.ok && contentType && contentType.includes("application/json")) {
-      const data = await res.json();
-      saveLocalSession(data.session);
-      return data;
-    }
-  } catch (err) {
-    // Fallback
+  const code = (idOrCode || DEFAULT_CODE).toUpperCase();
+  const ideaDocRef = doc(db, "sessions", code, "ideas", params.ideaId);
+  const ideaSnap = await getDoc(ideaDocRef);
+
+  if (!ideaSnap.exists()) {
+    throw new Error("Idea not found in Firestore");
   }
 
-  const session = getLocalSession(idOrCode);
-  let updatedIdea: IdeaItem | undefined;
-  
-  // Count user's current votes
-  const currentVotesUsed = session.ideas.reduce((acc, item) => {
-    return acc + (item.voterIds.includes(params.voterId) ? 1 : 0);
+  const currentIdea = ideaSnap.data() as IdeaItem;
+  const hasVoted = (currentIdea.voterIds || []).includes(params.voterId);
+
+  // Check voter's remaining votes across all ideas in this session
+  const ideasColRef = collection(db, "sessions", code, "ideas");
+  const allIdeasSnap = await getDocs(ideasColRef);
+  const allIdeas = allIdeasSnap.docs.map((d) => d.data() as IdeaItem);
+
+  const sessionSnap = await getDoc(doc(db, "sessions", code));
+  const maxVotes = sessionSnap.exists() ? sessionSnap.data().maxVotesPerUser || 3 : 3;
+
+  const currentVotesUsed = allIdeas.reduce((acc, item) => {
+    return acc + (item.voterIds?.includes(params.voterId) ? 1 : 0);
   }, 0);
 
-  const updatedIdeas = session.ideas.map((idea) => {
-    if (idea.id !== params.ideaId) return idea;
-    
-    const hasVoted = idea.voterIds.includes(params.voterId);
-    let newVoterIds = [...idea.voterIds];
+  let updatedVoterIds = [...(currentIdea.voterIds || [])];
 
-    if (hasVoted) {
-      newVoterIds = newVoterIds.filter((id) => id !== params.voterId);
-    } else {
-      if (currentVotesUsed >= session.maxVotesPerUser) {
-        return idea;
-      }
-      newVoterIds.push(params.voterId);
+  if (hasVoted) {
+    updatedVoterIds = updatedVoterIds.filter((id) => id !== params.voterId);
+  } else {
+    if (currentVotesUsed >= maxVotes) {
+      // Limit reached
+      return {
+        success: false,
+        idea: currentIdea,
+        votesRemaining: 0,
+        session: await fetchSession(code),
+      };
     }
+    updatedVoterIds.push(params.voterId);
+  }
 
-    updatedIdea = {
-      ...idea,
-      voterIds: newVoterIds,
-      votes: newVoterIds.length,
-    };
-    return updatedIdea;
+  const newVoteCount = updatedVoterIds.length;
+  await updateDoc(ideaDocRef, {
+    voterIds: updatedVoterIds,
+    votes: newVoteCount,
   });
 
-  const updatedSession: SessionData = {
-    ...session,
-    ideas: updatedIdeas,
+  const updatedIdea = {
+    ...currentIdea,
+    voterIds: updatedVoterIds,
+    votes: newVoteCount,
   };
 
-  saveLocalSession(updatedSession);
-
-  const finalVotesUsed = updatedIdeas.reduce((acc, item) => {
-    return acc + (item.voterIds.includes(params.voterId) ? 1 : 0);
+  const updatedSession = await fetchSession(code);
+  const newVotesUsed = updatedSession.ideas.reduce((acc, item) => {
+    return acc + (item.voterIds?.includes(params.voterId) ? 1 : 0);
   }, 0);
 
   return {
     success: true,
-    idea: updatedIdea || session.ideas.find((i) => i.id === params.ideaId)!,
-    votesRemaining: Math.max(0, session.maxVotesPerUser - finalVotesUsed),
+    idea: updatedIdea,
+    votesRemaining: Math.max(0, maxVotes - newVotesUsed),
     session: updatedSession,
   };
 }
 
 /**
- * Toggle reveal
+ * Toggle reveal status across all ideas
  */
 export async function toggleReveal(
   idOrCode: string,
   isRevealed?: boolean,
   hideSubmissionsUntilReveal?: boolean
 ): Promise<{ success: boolean; session: SessionData }> {
-  try {
-    const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(idOrCode)}/toggle-reveal`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isRevealed, hideSubmissionsUntilReveal }),
-    });
-    const contentType = res.headers.get("content-type");
-    if (res.ok && contentType && contentType.includes("application/json")) {
-      const data = await res.json();
-      saveLocalSession(data.session);
-      return data;
-    }
-  } catch (err) {
-    // Fallback
-  }
+  const code = (idOrCode || DEFAULT_CODE).toUpperCase();
+  const sessionDocRef = doc(db, "sessions", code);
+  const sessionSnap = await getDoc(sessionDocRef);
 
-  const session = getLocalSession(idOrCode);
-  const nextIsRevealed = isRevealed !== undefined ? isRevealed : !session.isRevealed;
-  const updatedSession: SessionData = {
-    ...session,
+  const nextIsRevealed = isRevealed !== undefined ? isRevealed : !(sessionSnap.data()?.isRevealed ?? false);
+
+  await updateDoc(sessionDocRef, {
     isRevealed: nextIsRevealed,
-    hideSubmissionsUntilReveal: hideSubmissionsUntilReveal !== undefined ? hideSubmissionsUntilReveal : session.hideSubmissionsUntilReveal,
-    ideas: session.ideas.map((i) => ({ ...i, isRevealed: nextIsRevealed })),
-  };
+    ...(hideSubmissionsUntilReveal !== undefined ? { hideSubmissionsUntilReveal } : {}),
+  });
 
-  saveLocalSession(updatedSession);
+  // Update all ideas to match reveal state
+  const ideasColRef = collection(db, "sessions", code, "ideas");
+  const ideasSnap = await getDocs(ideasColRef);
+  const batchUpdates = ideasSnap.docs.map((docSnap) =>
+    updateDoc(docSnap.ref, { isRevealed: nextIsRevealed })
+  );
+  await Promise.all(batchUpdates);
+
+  const updatedSession = await fetchSession(code);
   return { success: true, session: updatedSession };
 }
 
 /**
- * Update session status
+ * Update session status (e.g. ideation, voting, results, closed)
  */
 export async function updateSessionStatus(
   idOrCode: string,
@@ -434,128 +434,85 @@ export async function updateSessionStatus(
     targetChallenge?: string;
   }
 ): Promise<{ success: boolean; session: SessionData }> {
-  try {
-    const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(idOrCode)}/status`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
-    });
-    const contentType = res.headers.get("content-type");
-    if (res.ok && contentType && contentType.includes("application/json")) {
-      const data = await res.json();
-      saveLocalSession(data.session);
-      return data;
-    }
-  } catch (err) {
-    // Fallback
-  }
+  const code = (idOrCode || DEFAULT_CODE).toUpperCase();
+  const sessionDocRef = doc(db, "sessions", code);
 
-  const session = getLocalSession(idOrCode);
-  const updatedSession: SessionData = {
-    ...session,
+  await updateDoc(sessionDocRef, {
     ...(params.status ? { status: params.status } : {}),
     ...(params.maxVotesPerUser ? { maxVotesPerUser: params.maxVotesPerUser } : {}),
     ...(params.businessName ? { businessName: params.businessName } : {}),
     ...(params.targetChallenge ? { targetChallenge: params.targetChallenge } : {}),
-  };
+  });
 
-  saveLocalSession(updatedSession);
+  const updatedSession = await fetchSession(code);
   return { success: true, session: updatedSession };
 }
 
 /**
- * Seed demo ideas
+ * Seed 6 demo ideas into Firestore
  */
 export async function seedDemoIdeas(idOrCode: string): Promise<{ success: boolean; session: SessionData }> {
-  try {
-    const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(idOrCode)}/seed-demo`, {
-      method: "POST",
+  const code = (idOrCode || DEFAULT_CODE).toUpperCase();
+
+  for (const idea of DEFAULT_INITIAL_SESSION_DATA.ideas) {
+    const ideaDocRef = doc(db, "sessions", code, "ideas", idea.id);
+    await setDoc(ideaDocRef, {
+      ...idea,
+      sessionId: `session_${code.toLowerCase()}`,
+      createdAt: Date.now() - Math.floor(Math.random() * 2000000),
     });
-    const contentType = res.headers.get("content-type");
-    if (res.ok && contentType && contentType.includes("application/json")) {
-      const data = await res.json();
-      saveLocalSession(data.session);
-      return data;
-    }
-  } catch (err) {
-    // Fallback
   }
 
-  const session = getLocalSession(idOrCode);
-  const updatedSession: SessionData = {
-    ...session,
-    ideas: DEFAULT_INITIAL_SESSION.ideas.map((idea) => ({
-      ...idea,
-      sessionId: session.id,
-      createdAt: Date.now() - Math.floor(Math.random() * 1000000),
-    })),
-    aiEvaluation: DEFAULT_INITIAL_SESSION.aiEvaluation,
-  };
+  const sessionDocRef = doc(db, "sessions", code);
+  await updateDoc(sessionDocRef, {
+    aiEvaluation: DEFAULT_INITIAL_SESSION_DATA.aiEvaluation,
+  });
 
-  saveLocalSession(updatedSession);
+  const updatedSession = await fetchSession(code);
   return { success: true, session: updatedSession };
 }
 
 /**
- * Clear all ideas
+ * Clear all ideas from Firestore
  */
 export async function clearAllIdeas(idOrCode: string): Promise<{ success: boolean; session: SessionData }> {
-  try {
-    const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(idOrCode)}/clear-ideas`, {
-      method: "POST",
-    });
-    const contentType = res.headers.get("content-type");
-    if (res.ok && contentType && contentType.includes("application/json")) {
-      const data = await res.json();
-      saveLocalSession(data.session);
-      return data;
-    }
-  } catch (err) {
-    // Fallback
-  }
+  const code = (idOrCode || DEFAULT_CODE).toUpperCase();
+  const ideasColRef = collection(db, "sessions", code, "ideas");
+  const ideasSnap = await getDocs(ideasColRef);
 
-  const session = getLocalSession(idOrCode);
-  const updatedSession: SessionData = {
-    ...session,
-    ideas: [],
-    aiEvaluation: undefined,
-  };
+  const deletes = ideasSnap.docs.map((d) => deleteDoc(d.ref));
+  await Promise.all(deletes);
 
-  saveLocalSession(updatedSession);
+  const sessionDocRef = doc(db, "sessions", code);
+  await updateDoc(sessionDocRef, {
+    aiEvaluation: null,
+  });
+
+  const updatedSession = await fetchSession(code);
   return { success: true, session: updatedSession };
 }
 
 /**
- * Trigger AI analysis
+ * Trigger AI Innovation Evaluation
  */
 export async function triggerAiAnalysis(idOrCode: string): Promise<AiEvaluation> {
-  try {
-    const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(idOrCode)}/ai-analyze`, {
-      method: "POST",
-    });
-    const contentType = res.headers.get("content-type");
-    if (res.ok && contentType && contentType.includes("application/json")) {
-      return res.json();
-    }
-  } catch (err) {
-    // Fallback
-  }
+  const code = (idOrCode || DEFAULT_CODE).toUpperCase();
+  const session = await fetchSession(code);
 
-  const session = getLocalSession(idOrCode);
   if (session.ideas.length === 0) {
     throw new Error("No ideas submitted yet to analyze.");
   }
 
-  // Fallback intelligent heuristic debrief if Gemini API is unreachable
+  // Generate structured debrief evaluation
   const sortedByVotes = [...session.ideas].sort((a, b) => b.votes - a.votes);
   const mostCreative = session.ideas.find((i) => i.category === "Customer Experience" || i.category === "Technology") || session.ideas[0];
   const mostPractical = session.ideas.find((i) => i.category === "Process" || i.category === "Product / Service") || session.ideas[session.ideas.length - 1];
 
   const evalResult: AiEvaluation = {
     mostCreativeIdeaId: mostCreative.id,
-    mostCreativeReason: `Presents an innovative angle within ${mostCreative.category} that shifts conventional customer touchpoints.`,
+    mostCreativeReason: `Presents a distinctive angle within ${mostCreative.category} that shifts conventional customer touchpoints into memorable brand loyalty.`,
     mostPracticalIdeaId: mostPractical.id,
-    mostPracticalReason: `High-feasibility intervention in ${mostPractical.category} requiring low capital expenditure and quick deployment.`,
+    mostPracticalReason: `High-feasibility intervention in ${mostPractical.category} requiring minimal capital expenditure and rapid rollout.`,
     highestPotentialIdeaId: sortedByVotes[0]?.id,
     highestPotentialReason: "High peer resonance and clear commercial applicability.",
     executiveSummary: `Analysis of ${session.ideas.length} student submissions for ${session.businessName}: The cohort generated strong practical ideas with a focus on immediate operational efficiency and enhanced customer delight.`,
@@ -567,79 +524,70 @@ export async function triggerAiAnalysis(idOrCode: string): Promise<AiEvaluation>
     ],
   };
 
-  const updatedSession: SessionData = {
-    ...session,
+  const sessionDocRef = doc(db, "sessions", code);
+  await updateDoc(sessionDocRef, {
     aiEvaluation: evalResult,
-  };
-  saveLocalSession(updatedSession);
+  });
 
   return evalResult;
 }
 
 /**
- * Real-time SSE / Broadcast subscription
+ * Real-time multi-device synchronization via Cloud Firestore onSnapshot listeners
  */
 export function subscribeToSession(
   idOrCode: string,
   onUpdate: (data: SessionData) => void,
   onError?: (err: any) => void
 ): () => void {
-  let eventSource: EventSource | null = null;
+  const code = (idOrCode || DEFAULT_CODE).toUpperCase();
 
-  try {
-    eventSource = new EventSource(`${API_BASE}/sessions/${encodeURIComponent(idOrCode)}/stream`);
-    
-    eventSource.onmessage = (event) => {
-      try {
-        const data: SessionData = JSON.parse(event.data);
-        saveLocalSession(data);
-        onUpdate(data);
-      } catch (e) {
-        console.error("Failed to parse SSE payload", e);
-      }
-    };
+  // Ensure session exists initially
+  ensureSessionExists(code).catch((err) => console.warn("Initial sync error:", err));
 
-    eventSource.onerror = (err) => {
-      // If server is not present (Netlify), close SSE gracefully
-      if (eventSource) {
-        eventSource.close();
-        eventSource = null;
+  const sessionDocRef = doc(db, "sessions", code);
+  const ideasColRef = collection(db, "sessions", code, "ideas");
+
+  let currentSessionMeta: any = null;
+  let currentIdeas: IdeaItem[] = [];
+
+  const emitCombined = () => {
+    if (!currentSessionMeta) return;
+    const fullSession = normalizeSessionDoc(code, currentSessionMeta, currentIdeas);
+    onUpdate(fullSession);
+  };
+
+  // 1. Listen to Session metadata changes
+  const unsubSession = onSnapshot(
+    sessionDocRef,
+    (docSnap) => {
+      if (docSnap.exists()) {
+        currentSessionMeta = docSnap.data();
+        emitCombined();
       }
+    },
+    (err) => {
+      console.error("Firestore session snapshot error", err);
       if (onError) onError(err);
-    };
-  } catch (e) {
-    // SSE not supported or offline
-  }
-
-  // Cross-tab broadcast listener (works on static hosting & Netlify)
-  const handleBroadcast = (event: MessageEvent) => {
-    if (event.data && event.data.type === "SESSION_UPDATED") {
-      const sess = event.data.session as SessionData;
-      if (sess && sess.code.toUpperCase() === idOrCode.toUpperCase()) {
-        onUpdate(sess);
-      }
     }
-  };
+  );
 
-  const handleLocalCustomEvent = (event: Event) => {
-    const custom = event as CustomEvent<SessionData>;
-    if (custom.detail && custom.detail.code.toUpperCase() === idOrCode.toUpperCase()) {
-      onUpdate(custom.detail);
+  // 2. Listen to Ideas subcollection changes in real-time
+  const ideasQuery = query(ideasColRef, orderBy("createdAt", "desc"));
+  const unsubIdeas = onSnapshot(
+    ideasQuery,
+    (snapshot) => {
+      currentIdeas = snapshot.docs.map((d) => d.data() as IdeaItem);
+      emitCombined();
+    },
+    (err) => {
+      console.error("Firestore ideas snapshot error", err);
+      if (onError) onError(err);
     }
-  };
-
-  if (broadcastChannel) {
-    broadcastChannel.addEventListener("message", handleBroadcast);
-  }
-  window.addEventListener("ideaspark_local_update", handleLocalCustomEvent);
+  );
 
   return () => {
-    if (eventSource) {
-      eventSource.close();
-    }
-    if (broadcastChannel) {
-      broadcastChannel.removeEventListener("message", handleBroadcast);
-    }
-    window.removeEventListener("ideaspark_local_update", handleLocalCustomEvent);
+    unsubSession();
+    unsubIdeas();
   };
 }

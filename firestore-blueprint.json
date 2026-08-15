@@ -1,0 +1,56 @@
+{
+  "entities": {
+    "sessions": {
+      "title": "Sessions",
+      "description": "Live classroom innovation sessions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "code": { "type": "string" },
+        "title": { "type": "string" },
+        "businessName": { "type": "string" },
+        "businessDescription": { "type": "string" },
+        "targetChallenge": { "type": "string" },
+        "hostSecret": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "status": { "type": "string" },
+        "hideSubmissionsUntilReveal": { "type": "boolean" },
+        "isRevealed": { "type": "boolean" },
+        "maxVotesPerUser": { "type": "number" },
+        "participantsCount": { "type": "number" },
+        "aiEvaluation": { "type": "object" }
+      },
+      "required": ["id", "code", "businessName", "createdAt", "status"]
+    },
+    "ideas": {
+      "title": "Ideas",
+      "description": "Student submitted innovation ideas",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "sessionCode": { "type": "string" },
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "isAnonymous": { "type": "boolean" },
+        "category": { "type": "string" },
+        "content": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "votes": { "type": "number" },
+        "voterIds": { "type": "array", "items": { "type": "string" } },
+        "isRevealed": { "type": "boolean" }
+      },
+      "required": ["id", "sessionCode", "content", "category", "createdAt"]
+    }
+  },
+  "firestore": {
+    "sessions": {
+      "rules": "allow read, write: if true;",
+      "subcollections": {
+        "ideas": {
+          "rules": "allow read, write: if true;"
+        }
+      }
+    }
+  }
+}
