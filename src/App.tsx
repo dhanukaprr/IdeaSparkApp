@@ -189,11 +189,30 @@ export default function App() {
 
   if (isLoading && !session) {
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center text-white">
-        <Loader2 className="w-10 h-10 text-amber-400 animate-spin mb-3" />
+      <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center text-white">
+        <Loader2 className="w-10 h-10 text-indigo-400 animate-spin mb-3" />
         <p className="text-sm font-semibold tracking-wide text-slate-300">
           Loading IdeaSpark Innovation Wall...
         </p>
+      </div>
+    );
+  }
+
+  if (!session) {
+    return (
+      <div className="min-h-screen bg-slate-100 flex flex-col items-center justify-center p-6 text-center">
+        <div className="bg-white p-8 rounded-3xl border border-slate-200 shadow-xl max-w-md w-full">
+          <h2 className="text-xl font-black text-slate-900 mb-2">Initialize Innovation Session</h2>
+          <p className="text-xs text-slate-500 mb-6 font-medium">
+            Could not find an active session. Click below to launch a new case study workshop.
+          </p>
+          <button
+            onClick={() => loadSession("BEE42")}
+            className="w-full py-3.5 px-6 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-sm shadow-lg shadow-indigo-200 transition-all"
+          >
+            Launch Case Study (Bumblebee Hotel)
+          </button>
+        </div>
       </div>
     );
   }
