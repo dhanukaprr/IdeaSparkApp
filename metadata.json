@@ -1,0 +1,6 @@
+{
+  "name": "IdeaSpark — Live Innovation Wall",
+  "description": "Live classroom innovation wall for real-time business improvement brainstorming, category tagging, live voting, blind-reveal mode, and creativity vs practicality analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
